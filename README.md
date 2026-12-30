@@ -1,12 +1,81 @@
 # virtual-search
 
-A React library for searchable virtual lists. It searches the full data set, scrolls to matches, highlights the text the user entered, and estimates row heights before they are measured.
+A framework-independent search engine with an optional React adapter for virtualized lists, height estimation and scroll-to-match highlighting.
+
+## Search without a UI framework
+
+Install `@virtual-search/core` and import the `/headless` entry in Node, plain JavaScript or a UI framework.
+
+```ts
+import { createSearchFacade, miniSearchStrategy } from '@virtual-search/core/headless'
+
+const items = [{ id: 'a', text: 'Winter garden' }]
+const engine = createSearchFacade({ items })
+const hits = engine.search('gard')
+engine.setItems([...items, { id: 'b', text: 'Summer garden' }])
+const updated = engine.search('garden', { wholeWord: true })
+```
+
+Use unique IDs and immutable updates. Each strategy factory creates an independent engine with `setItems` and synchronous `search` methods. The facade trims input and skips blank queries. The default MiniSearch strategy handles fuzzy, prefix, exact and regex queries. This example restricts searches to literal matches.
+
+```ts
+import type { SearchStrategy, VirtualItem } from '@virtual-search/core/headless'
+
+const literal: SearchStrategy<VirtualItem> = (rows, fields) => {
+  const base = miniSearchStrategy(rows, fields)
+  return {
+    setItems: next => base.setItems(next),
+    search: (q, options) => base.search(q, { ...options, regex: false, exactMatch: true }),
+  }
+}
+const literalEngine = createSearchFacade({ items, strategy: literal })
+```
+
+Custom engines return `SearchMatch[]` in navigation order. Each match carries the current row index, ID, score and a map of field names to terms for highlighting.
+
+The same entry exports `createSearchApi` and `createServerSearch` for asynchronous providers. Call `remote.cancel()` during cleanup. `remote.clear()` also clears the results.
+
+```ts
+import { createSearchApi, createServerSearch, defaultMergeServerResults } from '@virtual-search/core/headless'
+
+const api = createSearchApi()
+const remote = createServerSearch({
+  onResults: rows => engine.setItems(defaultMergeServerResults(items, rows)),
+})
+remote.search('garden', { onServerSearch: api.search, onError: console.error })
+```
+
+## React adapter
+
+The root import retains the React hooks and components. React, React DOM and TanStack Virtual are now optional peers. **When upgrading a React application, install TanStack Virtual explicitly.** Use React 18 or 19 and matching React DOM.
 
 ```
-npm install @virtual-search/core
+npm install @virtual-search/core @tanstack/react-virtual@^3
 ```
 
----
+Pass a stable factory such as `literal` via `useSearchableList({ items, searchStrategy: literal })`. Changing the factory or indexed fields creates a fresh engine and reruns the active query.
+
+## Accessible search
+
+Pass the remote state alongside the local search state. Keep the search bar mounted during a request so its status region can announce loading, errors, empty results and the active position.
+
+```tsx
+<SearchBar
+  search={list.search}
+  serverState={list.serverState}
+  onQueryChange={list.setQuery}
+  onNext={list.nextMatch}
+  onPrev={list.prevMatch}
+  onOptionsChange={list.setSearchOptions}
+  labels={{ searchRegion: 'Mailbox', searchInputAriaLabel: 'Search messages' }}
+/>
+```
+
+Use a visible search button with `aria-expanded` alongside the keyboard shortcut. Return focus to the opener when hiding the bar. Enter and Shift+Enter move between matches. Use the minimap arrow keys, Home and End to focus markers and Escape to dismiss a preview.
+
+Give each virtual list a name and a keyboard focus target. For every rendered list item, set `aria-posinset` to its one-based position and `aria-setsize` to the full list length. Mark the current hit with `aria-current`. Keep the previous and next buttons available as alternatives to small map markers.
+
+When localizing the component, translate `searching`, `serverError` and the `matchPosition(active, total)` formatter. Check custom colors and focus rings in both themes. Verify keyboard and screen reader behavior with the application's actual row content.
 
 ## The problem
 
@@ -26,7 +95,7 @@ This library solves both. Runtime measurement and scroll anchoring are delegated
 - **Measurement owned by TanStack Virtual**: once an item renders, `measureElement` takes over; no duplicate ResizeObserver, no manual scroll anchoring to fight with
 - **Search across the full list:** MiniSearch indexes every item, including rows that are not currently in the DOM. The default mode supports fuzzy matches, prefixes, and literal fragments inside words. For example, `ra` finds the same fragment in `rapid` and `vulnerability`.
 - **Regex, exact match, whole word, and case sensitivity:** pass `setSearchOptions` to `SearchBar` to show the built-in controls.
-- **Optional server search**: pass `onServerSearch` to merge extra results from wherever you fetch them into the local list. Transport-agnostic (no `fetch`/HTTP baked in): debounced, cancels stale in-flight requests via `AbortSignal`, ignores out-of-order responses, and its code lives in a separate hook (`useServerSearch`) so it tree-shakes away entirely for consumers who never set the option
+- **Optional server search** supports a callback, an HTTP client or a stream of batches. Local results remain available during network requests.
 - **Scroll-to-match**: jumps to the exact item containing the match, centers it in the viewport, and self-corrects on the next frame once unmeasured items settle into their real height
 - **Match minimap**: `MatchMinimap` renders a find-in-page style marker track alongside the scroll container, with click-to-jump
 - **Ctrl+F to show/hide**: optional `useSearchToggle` hook binds Ctrl+F (Cmd+F on macOS) to toggle the search bar, auto-focuses the input, and closes on Escape
@@ -181,8 +250,9 @@ interface UseSearchableListOptions<T extends VirtualItem> {
   items: T[]
 
   // Search
+  searchStrategy?: SearchStrategy<T>          // stable factory, defaults to miniSearchStrategy
   searchFields?: Array<keyof T & string>    // default: ['text']
-  onServerSearch?: (q: string, signal: AbortSignal) => Promise<T[]>  // optional: transport-agnostic, bring your own fetch/GraphQL/etc.
+  onServerSearch?: (q: string, signal: AbortSignal) => Promise<T[]> | AsyncIterable<readonly T[]>
   serverSearchDebounce?: number             // default: 250ms
   serverSearchMinLength?: number            // default: 1: queries shorter than this never call onServerSearch
   mergeServerResults?: (base: T[], server: T[]) => T[]  // default: append server results not already present by id
@@ -225,6 +295,7 @@ Returns:
 | `observeItem` | `(el: HTMLElement \| null) => void` | Ref callback for each item element |
 | `containerRef` | `RefObject<HTMLDivElement>` | Attach to the scroll container |
 | `getHeightSource` | `(index: number) => HeightSource` | Debug: which layer provided the initial height |
+| `serverState` | `ServerSearchState` | Remote status and error details. See [streaming](#streaming-prefetch-and-preload). |
 | `isServerSearching` | `boolean` | True while an `onServerSearch` request is in flight: independent of `search.isSearching` (local index search) |
 
 ### Search options
@@ -244,7 +315,7 @@ const { search, setSearchOptions } = useSearchableList({ items })
 <SearchBar search={search} onOptionsChange={setSearchOptions} /* …rest */ />
 ```
 
-`SearchBar` shows four controls when you pass `onOptionsChange`: `.*` for regex, `" "` for exact match, `|ab|` for whole word, and `Aa` for case sensitivity. Leave out `onOptionsChange` if you do not want to show them.
+`SearchBar` shows four controls when you pass `onOptionsChange`: `.*` for regex, `=` for exact match, `Whole word` for whole word, and `Case sensitive` for case sensitivity. Leave out `onOptionsChange` if you do not want to show them.
 
 Choose `searchFields` from the fields people can actually see. If an email row shows `from`, `subject`, and `preview`, pass all three:
 
@@ -285,7 +356,7 @@ Word boundaries in literal whole-word mode are Unicode-aware and treat letters a
 
 `regex` treats the query as a JavaScript regular expression. Invalid expressions return no results instead of throwing, and zero-length matches are ignored. `wholeWord` is disabled in this mode because the expression must define its own boundaries. Note that JavaScript `\b` is not equivalent to this library's Unicode-aware letter/number boundary.
 
-`caseSensitive` applies only to regex and exact match. The indexed default and Whole word modes are case-insensitive because MiniSearch lowercases terms by default. Accordingly, the `Aa` control is disabled in those modes, while `|ab|` is disabled in regex mode.
+`caseSensitive` applies only to regex and exact match. The indexed default and Whole word modes are case-insensitive because MiniSearch lowercases terms by default. Accordingly, the `Case sensitive` control is disabled in those modes, while `Whole word` is disabled in regex mode.
 
 Highlighting follows the source of the match. A literal or prefix query highlights the typed text (`w` in `week`), while a fuzzy match with no literal occurrence highlights the actual indexed token that matched (`quick` for `quik`).
 
@@ -447,27 +518,99 @@ You can't measure an element that isn't in the DOM, and rendering 10 000 element
 
 ### Search incremental indexing
 
-The MiniSearch index is created once. New items are added incrementally, and items that disappear are discarded. Rebuilding the full index after every update would block the main thread on larger lists.
+MiniSearch adds new IDs, discards missing IDs and replaces updated rows incrementally. Supply immutable rows and a new array when editing records. Changing the indexed field names rebuilds the index.
 
-### Server search: design and why it's tree-shakeable
+### Streaming, prefetch and preload
 
-`onServerSearch` is a plain `(query, signal) => Promise<T[]>` callback. The library does not assume `fetch`, a particular HTTP client, or an endpoint shape. The data can come from REST, GraphQL, a local worker, or a test fixture.
+Reuse one client per user and data source. Use `api.stream` as the callback to receive batches as they arrive. Both the React hook and the headless controller accept the same function.
 
-The debounce/cancellation/merge machinery lives entirely in a separate hook, `useServerSearch` (`src/hooks/useServerSearch.ts`), that `useSearchableList` composes in:
+```ts
+import { createSearchApi, createServerSearch } from '@virtual-search/core/headless'
+
+const api = createSearchApi({ limit: 25, cacheSize: 8, cacheTtlMs: 15_000 })
+const remote = createServerSearch({
+  onResults: rows => console.log(rows.length),
+  onState: state => console.log(state.status),
+})
+
+// On focus or hover over a likely suggestion
+void api.prefetch('garden')
+
+// On explicit intent, start loading before the view opens
+const ready = api.preload('winter')
+remote.search('winter', { onServerSearch: api.stream })
+await ready
+```
+
+- `prefetch` requests JSON with a low priority hint and absorbs speculative errors. `preload` requests high priority and returns a promise that reports errors. The first request sets the hint when callers share a query.
+- Only explicit warming populates the in-memory cache. The key is the trimmed, case-sensitive query. Defaults are eight entries and 15 seconds from completion. Treat shared rows as immutable. Call `api.clearCache()` when switching accounts or invalidating data. Avoid speculative requests for sensitive queries.
+- `search` and `stream` reuse warmed JSON, including work in progress. A warm stream yields at most one batch. Cancelling one consumer leaves shared work running. When all slots serve active demand, speculative work is skipped and additional preloads bypass the cache.
+- Direct `api.stream(query, signal)` yields only new rows per batch. The controller passes cumulative snapshots to `onResults`. React exposes `serverState.status` with `idle`, `debouncing`, `loading`, `streaming`, `success`, `empty` and `error`. A failed stream retains partial results and exposes `serverState.error`. The next query clears those rows.
+
+Provide an optional second argument to the BFF to support incremental responses.
+
+```ts
+import { createSearchBff } from '@virtual-search/core/bff'
+
+export const GET = createSearchBff(
+  (q, limit, signal) => repository.searchVisibleRows(q, { limit, signal }),
+  async function* (q, limit, signal) {
+    for await (const page of repository.visiblePages(q, { limit, signal })) {
+      yield page
+    }
+  },
+)
+```
+
+The client requests `application/x-ndjson`. A JSON-only provider still works. Each NDJSON line contains an `items` array, a final `{"done":true}` or a sanitized error. The client rejects truncated streams, invalid rows, frames over 1,048,576 UTF-16 code units and totals above the requested limit. Forward the abort signal and stream the body without buffering in the HTTP adapter. See `demo/bff.mjs`.
+
+After building the library, run `npm run test:http` on Node 24.2+ for a loopback test of the demo server and `npm run test:headless` for the packaged client without React.
+
+### Server search and optional HTTP API
+
+The hook accepts any async search callback. To use the HTTP facade, create the client once outside the component.
+
+~~~ts
+import { createSearchApi, useSearchableList } from '@virtual-search/core'
+import type { VirtualItem } from '@virtual-search/core'
+
+const api = createSearchApi({ limit: 25 })
+export function useRemoteList(items: VirtualItem[]) {
+  return useSearchableList({ items, onServerSearch: api.search })
+}
+~~~
+
+For extended rows, pass an isResult type guard to validate application fields. Supply an absolute endpoint when running outside the browser. The client sends the trimmed query as plain text. Search modes and highlighting run locally over the merged rows.
+
+Mount the following handler at GET /api/v1/search in a server supporting Fetch Request and Response. The provider should return only fields the current user can read. Apply authentication and rate limits in the host application.
+
+~~~ts
+import { createSearchBff } from '@virtual-search/core/bff'
+
+export const GET = createSearchBff(async (query, limit, signal) =>
+  repository.searchVisibleRows(query, { limit, signal })
+)
+~~~
+
+The endpoint accepts one q (1–256 UTF-16 code units after trimming) and an optional integer limit (1–100, default 25). It returns JSON shaped as { "items": [{ "id": "1", "text": "Example" }] }. Invalid input returns 400, unsupported methods return 405 and provider errors return 502. Responses use Cache-Control no-store. Avoid logging sensitive query strings.
+
+For a local example with Node 24.2+ run `npm run build:lib`, then `npm run dev:bff`. Try [a sample query](http://127.0.0.1:8787/api/v1/search?q=team&limit=5). The Vite dev server proxies the same route. The static demo stays local by default. The example scans the generated email and news fixtures using case-insensitive substring matching.
+
+The useServerSearch hook handles request timing and cancellation. The list hook merges the returned rows.
 
 - **Debounced** by `serverSearchDebounce` (default 250ms) and gated by `serverSearchMinLength` (default 1) so short/rapid keystrokes don't spam your search function.
-- **Cancellation-aware**: each call gets its own `AbortController`; the previous one is aborted before a new request starts. Pass the `signal` argument to `fetch`/your client to actually cancel network work; if you don't, the hook still protects you via the next point.
-- **Stale-response guard**: every request is tagged with a monotonic id. If a slower earlier request resolves after a newer one already landed, its result is silently dropped, whether or not `signal` is wired up.
-- **Pluggable merge**: `mergeServerResults(base, server)` controls how results combine with local `items`. The default appends server items not already present by `id`; override it to sort, cap the list, or replace instead of append.
-- **Independent loading state**: `isServerSearching` reflects only the server round-trip, so a slow network call doesn't show up as the (synchronous) local `search.isSearching` flag.
+- **Cancellation-aware** — each call gets its own `AbortController`; the previous one is aborted before a new request starts. Pass the `signal` argument to `fetch`/your client to actually cancel network work; if you don't, the hook still protects you via the next point.
+- **Stale-response guard** — the hook checks the request signal before applying results or reporting errors.
+- **Pluggable merge** — `mergeServerResults(base, server)` controls how results combine with local `items`. The default appends server items not already present by `id`; override it to sort, cap the list, or replace instead of append.
+- **Independent loading state** — `isServerSearching` reflects only the server round-trip, so a slow network call doesn't show up as the (synchronous) local `search.isSearching` flag.
 
-The server search code lives in a separate hook instead of being inlined into `useSearchableList`. A bundler can remove its debounce, cancellation, and stale-response logic when an application never passes `onServerSearch`.
+Changing the query clears previous remote rows and cancels pending timers and active requests immediately. Providers that ignore cancellation cannot overwrite newer results.
 
 A couple of correctness details worth knowing if you're relying on this closely:
 
 - **Below `serverSearchMinLength`, results are cleared, not just skipped.** If a longer query already merged server results in and you then delete characters below the threshold, those results are dropped immediately rather than lingering until the next qualifying query overwrites them.
-- **Matches and highlights update when `items` changes.** If server results or a custom merge function changes the list during an active search, matches are calculated again. New matching rows are highlighted and immediately available through `nextMatch` and `prevMatch`.
-- **IndexedDB eviction runs once per cache config, not once per keystroke.** Cleanup depends on `cacheStoreName` and `cacheTtlMs`, not on `items`. A burst of server results therefore does not trigger a full IndexedDB scan after every character.
+- **Matches/highlights are re-run when `items` changes shape.** When server results (or any other change to `items`, e.g. a custom `mergeServerResults`) alter the list while a query is active, `search.matches` is recomputed automatically — a matching server-fetched item will show up highlighted and be reachable via `nextMatch`/`prevMatch` without waiting for the next keystroke.
+- **IndexedDB eviction runs once per cache config, not once per keystroke.** `cacheTtlMs`-based cleanup is tied to `cacheStoreName`/`cacheTtlMs`, not to `items` — so a burst of server-search merges while typing doesn't trigger a full IndexedDB sweep on every character.
 - **The height-init pass cancels itself if superseded.** If `items` changes again (e.g. a fast second server response) before the server-hints → IndexedDB → Pretext cascade for the previous change finishes, the stale run bails out instead of applying outdated heights or sending a redundant batch to the Pretext worker.
 
 ### How this compares to react-window / react-virtuoso on height estimation
@@ -494,6 +637,11 @@ npm test          # vitest: 213 tests
 npm run lint
 npm run lint:fix  # auto-fix what ESLint can
 npm run typecheck
+npm run build:lib   # build before running the package and HTTP checks
+npm run build:demo
+npm run test:headless
+npm run test:http   # Node 24.2+
+npm run dev:bff     # optional demo API on 127.0.0.1:8787
 ```
 
 For architecture details and contribution guidelines, see [CONTRIBUTING.md](./CONTRIBUTING.md). It explains the measurement model, the four height sources, and the rules for changing search or measurement logic.

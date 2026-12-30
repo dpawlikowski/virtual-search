@@ -61,6 +61,20 @@ describe('SearchBar', () => {
     expect(screen.getByText('No results')).toBeInTheDocument()
   })
 
+  it('distinguishes an invalid regex from a valid query with no results', () => {
+    render(
+      <SearchBar
+        search={search({ query: '(unclosed', options: { regex: true } })}
+        onQueryChange={vi.fn()}
+        onNext={vi.fn()}
+        onPrev={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('searchbox')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByText('Invalid regex')).toBeInTheDocument()
+    expect(screen.queryByText('No results')).not.toBeInTheDocument()
+  })
+
   it('shows "…" while searching', () => {
     render(
       <SearchBar
@@ -111,6 +125,19 @@ describe('SearchBar', () => {
     )
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter', shiftKey: true })
     expect(onPrev).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['no results', search({ query: 'missing', matches: [] })],
+    ['an invalid regex', search({ query: '[', matches: [], options: { regex: true } })],
+  ])('Enter does not navigate when there are %s', (_case, state) => {
+    const onNext = vi.fn()
+    const onPrev = vi.fn()
+    render(<SearchBar search={state} onQueryChange={vi.fn()} onNext={onNext} onPrev={onPrev} />)
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter', shiftKey: true })
+    expect(onNext).not.toHaveBeenCalled()
+    expect(onPrev).not.toHaveBeenCalled()
   })
 
   it('Escape clears the query', () => {
@@ -252,7 +279,7 @@ describe('SearchBar — search options', () => {
     )
     expect(screen.getByRole('button', { name: 'Use regular expression' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Exact match' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Whole word' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Whole word' })).toHaveTextContent('Whole word')
     expect(screen.getByRole('button', { name: 'Case sensitive' })).toBeInTheDocument()
   })
 
@@ -262,7 +289,7 @@ describe('SearchBar — search options', () => {
       <SearchBar search={search({ options: { exactMatch: true } })} onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />
     )
     fireEvent.click(screen.getByRole('button', { name: 'Use regular expression' }))
-    expect(onOptionsChange).toHaveBeenCalledWith({ regex: true, exactMatch: false })
+    expect(onOptionsChange).toHaveBeenCalledWith({ regex: true, exactMatch: false, wholeWord: false })
   })
 
   it('clicking an active toggle turns it back off', () => {
@@ -271,7 +298,56 @@ describe('SearchBar — search options', () => {
       <SearchBar search={search({ options: { regex: true } })} onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />
     )
     fireEvent.click(screen.getByRole('button', { name: 'Use regular expression' }))
-    expect(onOptionsChange).toHaveBeenCalledWith({ regex: false, exactMatch: false })
+    expect(onOptionsChange).toHaveBeenCalledWith({ regex: false, exactMatch: false, caseSensitive: false })
+  })
+
+  it('enables Exact match and exits Regex mode', () => {
+    const onOptionsChange = vi.fn()
+    render(
+      <SearchBar search={search({ options: { regex: true, caseSensitive: true } })}
+        onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Exact match' }))
+    expect(onOptionsChange).toHaveBeenCalledWith({ exactMatch: true, regex: false })
+  })
+
+  it('uses an equals sign for Exact match instead of suggesting required quotes', () => {
+    render(<SearchBar search={search()} onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Exact match' })).toHaveTextContent('=')
+  })
+
+  it('toggles Whole word when it is available', () => {
+    const onOptionsChange = vi.fn()
+    render(<SearchBar search={search()} onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Whole word' }))
+    expect(onOptionsChange).toHaveBeenCalledWith({ wholeWord: true })
+  })
+
+  it('toggles Case sensitive in Exact mode', () => {
+    const onOptionsChange = vi.fn()
+    render(
+      <SearchBar search={search({ options: { exactMatch: true } })}
+        onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Case sensitive' }))
+    expect(onOptionsChange).toHaveBeenCalledWith({ caseSensitive: true })
+  })
+
+  it('disabled modifiers cannot emit option changes', () => {
+    const onOptionsChange = vi.fn()
+    render(<SearchBar search={search()} onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Case sensitive' }))
+    expect(onOptionsChange).not.toHaveBeenCalled()
+  })
+
+  it('turning Exact match off also clears its inactive case-sensitive modifier', () => {
+    const onOptionsChange = vi.fn()
+    render(
+      <SearchBar search={search({ options: { exactMatch: true, caseSensitive: true } })}
+        onQueryChange={vi.fn()} onNext={vi.fn()} onPrev={vi.fn()} onOptionsChange={onOptionsChange} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Exact match' }))
+    expect(onOptionsChange).toHaveBeenCalledWith({ exactMatch: false, regex: false, caseSensitive: false })
   })
 
   it('marks the active toggle with aria-pressed and the active class', () => {
@@ -345,6 +421,19 @@ describe('SearchBar — labels override (i18n)', () => {
     expect(screen.getByText('Brak wyników')).toBeInTheDocument()
   })
 
+  it('overrides the invalid-regex text', () => {
+    render(
+      <SearchBar
+        search={search({ query: '[', options: { regex: true } })}
+        onQueryChange={vi.fn()}
+        onNext={vi.fn()}
+        onPrev={vi.fn()}
+        labels={{ invalidRegularExpression: 'Niepoprawne wyrażenie regularne' }}
+      />
+    )
+    expect(screen.getByText('Niepoprawne wyrażenie regularne')).toBeInTheDocument()
+  })
+
   it('leaves unspecified labels at their English default', () => {
     render(
       <SearchBar
@@ -356,5 +445,36 @@ describe('SearchBar — labels override (i18n)', () => {
       />
     )
     expect(screen.getByLabelText('Previous match')).toBeInTheDocument()
+  })
+})
+
+describe('accessible search feedback', () => {
+  const handlers = { onQueryChange: vi.fn(), onNext: vi.fn(), onPrev: vi.fn() }
+  it('keeps a persistent live region and links regex errors to the field', () => {
+    const {rerender} = render(<SearchBar {...handlers} search={idle} />)
+    const status = screen.getByRole('status')
+    rerender(<SearchBar {...handlers} search={search({ query: '[', options: {regex: true} })} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(screen.getByRole('searchbox')).toHaveAccessibleDescription('Invalid regex')
+  })
+
+  it('avoids a premature empty message and announces a failed stream', () => {
+    const props = { ...handlers, search: search({query: 'hello'}) }
+    const {rerender} = render(<SearchBar {...props} serverState={{status:'loading'}} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Searching')
+    expect(screen.queryByText('No results')).toBeNull()
+    rerender(<SearchBar {...props} serverState={{status:'error', error: Error('private')}} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Server search failed')
+    expect(screen.queryByText('private')).toBeNull()
+  })
+
+  it('returns focus after clearing and never submits a surrounding form', () => {
+    const submit = vi.fn()
+    render(<form onSubmit={submit}><SearchBar {...handlers} search={search({query:'abc'})} /></form>)
+    const button = screen.getByRole('button', {name:'Clear search'})
+    button.focus()
+    fireEvent.click(button)
+    expect(screen.getByRole('searchbox')).toHaveFocus()
+    expect(submit).not.toHaveBeenCalled()
   })
 })

@@ -1,5 +1,5 @@
 import MiniSearch from 'minisearch'
-import type { VirtualItem, SearchMatch, MatchRange, SearchOptions } from '../types'
+import type { VirtualItem, SearchMatch, MatchRange, SearchOptions } from './types.js'
 
 /**
  * Merges a partial option update and keeps mutually-exclusive search modes
@@ -30,20 +30,30 @@ export function isHighlightCaseSensitive(options: SearchOptions): boolean {
 /**
  * Whether highlight ranges should be constrained to whole-word boundaries.
  *
- * Fuzzy/prefix mode matches on whole-word *tokens* — MiniSearch tokenizes the
- * text into words and its `match` reports those tokens verbatim — so the
- * highlights must be word-bounded too. Otherwise a matched token like "on"
- * bleeds into every "on" *inside* a larger word ("onboarding", "conversation",
- * "hydration"), highlighting fragments the search never matched on.
- *
- * Exact-match mode is a literal substring search, so it only bounds when the
- * caller opts into `wholeWord`. Regex mode never bounds here — the user
- * expresses boundaries in the pattern itself.
+ * Fuzzy/prefix mode highlights the fragment the user typed, while MiniSearch
+ * may match a longer token ("b" -> "before"). It therefore behaves like a
+ * find-in-page highlight unless the caller explicitly enables `wholeWord`.
+ * Regex mode owns its boundaries through the supplied pattern.
  */
 export function isHighlightWholeWord(options: SearchOptions): boolean {
   if (options.regex) return false
-  if (options.exactMatch) return !!options.wholeWord
   return !!options.wholeWord
+}
+
+function queryFragments(query: string): string[] {
+  return query.match(/[\p{L}\p{N}]+/gu) ?? [query]
+}
+
+/** Keep a typed prefix for painting, but retain a full token for fuzzy typos. */
+function highlightTerm(matchedTerm: string, fragments: string[]): string {
+  const normalizedMatch = matchedTerm.toLocaleLowerCase()
+  const prefixes = fragments.filter(fragment =>
+    normalizedMatch.startsWith(fragment.toLocaleLowerCase())
+  )
+  if (prefixes.length === 0) return matchedTerm
+  return prefixes.reduce((longest, fragment) =>
+    fragment.length > longest.length ? fragment : longest
+  )
 }
 
 export function createSearchIndex<T extends VirtualItem>(
@@ -79,33 +89,27 @@ export function searchItems<T extends VirtualItem>(
     return searchItemsByPredicate(items, fields, itemIndexMap, makeRegexMatcher(trimmed, options.caseSensitive))
   }
   if (options?.exactMatch && items && fields) {
+    const exactQuery = normalizeExactQuery(trimmed)
     return searchItemsByPredicate(
       items, fields, itemIndexMap,
-      makeExactMatcher(trimmed, options.caseSensitive, options.wholeWord)
+      makeExactMatcher(exactQuery, options.caseSensitive, options.wholeWord)
     )
   }
 
-  // Whole-word mode requires an identical full token. Disable both prefix and
-  // fuzzy matching so e.g. "whit" cannot match the token "white".
-  const results = index.search(
-    trimmed,
-    options?.wholeWord ? { prefix: false, fuzzy: false } : undefined
-  )
-  const queryTokens = trimmed.match(/[\p{L}\p{N}]+/gu) ?? [trimmed]
+  // Fuzzy/prefix mode: wholeWord disables fuzzy and prefix matching so tokens must
+  // match a full word instead of just its start.
+  const results = index.search(trimmed, options?.wholeWord ? { prefix: false, fuzzy: false } : undefined)
+  const fragments = queryFragments(trimmed)
   const fuzzyMatches = results
     .filter(r => itemIndexMap.has(r.id as string))
     .map(r => {
       const itemId = r.id as string
       const fieldToTerms = new Map<string, Set<string>>()
       for (const [term, fields] of Object.entries(r.match as Record<string, string[]>)) {
-        const foldedTerm = term.toLocaleLowerCase()
-        const prefix = options?.wholeWord
-          ? undefined
-          : queryTokens.find(token => foldedTerm.startsWith(token.toLocaleLowerCase()))
-        const highlightTerm = prefix ?? term
+        const paintedTerm = options?.wholeWord ? term : highlightTerm(term, fragments)
         for (const field of fields) {
           if (!fieldToTerms.has(field)) fieldToTerms.set(field, new Set())
-          fieldToTerms.get(field)!.add(highlightTerm)
+          fieldToTerms.get(field)!.add(paintedTerm)
         }
       }
 
@@ -158,10 +162,28 @@ function mergeSearchMatches(primary: SearchMatch[], supplemental: SearchMatch[])
 /** Returns the literal matched substrings found in `text`, or null if none. */
 type FieldMatcher = (text: string) => string[] | null
 
+function normalizeExactQuery(query: string): string {
+  if (query.length < 2) return query
+  const quote = query[0]
+  if ((quote === '"' || quote === "'") && query[query.length - 1] === quote) {
+    return query.slice(1, -1).trim()
+  }
+  return query
+}
+
+export function isValidRegexQuery(query: string): boolean {
+  try {
+    new RegExp(query, 'u')
+    return true
+  } catch {
+    return false
+  }
+}
+
 function makeRegexMatcher(query: string, caseSensitive?: boolean): FieldMatcher | null {
   let re: RegExp
   try {
-    re = new RegExp(query, caseSensitive ? 'g' : 'gi')
+    re = new RegExp(query, caseSensitive ? 'gu' : 'giu')
   } catch {
     return null
   }

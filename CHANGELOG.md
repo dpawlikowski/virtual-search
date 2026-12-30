@@ -4,7 +4,18 @@ All notable changes to `@virtual-search/core` are documented here.
 
 ## [Unreleased]
 
+### Migration
+
+- React applications should install `@tanstack/react-virtual@^3` explicitly alongside React and React DOM. These three packages are optional peers. The root entry retains the React adapter.
+- Use `@virtual-search/core/headless` for the framework-independent engine and `@virtual-search/core/bff` for the Fetch-compatible server handler.
+
 ### Added
+
+- Search strategy factories, incremental updates for appended rows and immutable replacements, and generated TypeScript declarations.
+- JSON and NDJSON responses, cancellable streaming, partial results and explicit server states. Existing promise-based callbacks remain supported.
+- Opt-in prefetch and preload with a bounded per-client cache, expiry and shared requests.
+- Accessible search controls, keyboard focus restoration, live status updates and virtual row positions in the demo.
+- Package tests without React and an HTTP integration check using the demo BFF.
 
 - The default search now includes literal substrings inside words while keeping MiniSearch fuzzy and prefix results. A query such as `ra` finds and highlights the fragment in `rapid`, `paragraph`, and `vulnerability`.
 - Email search in the demo now includes the sender field. News search includes the source and category fields. All visible searchable fields can be highlighted.
@@ -12,11 +23,11 @@ All notable changes to `@virtual-search/core` are documented here.
 - Added a search behavior matrix covering default search, regex, exact match, whole word, case sensitivity, Unicode, punctuation, phrases, multiple fields, repeated matches, invalid expressions, and fuzzy typos.
 - **Server search overhaul** (`onServerSearch`), still fully transport-agnostic (no `fetch`/HTTP/GraphQL assumed):
   - `onServerSearch` now receives an `AbortSignal` as a second argument: pass it to your request so a superseded in-flight call can actually be cancelled
-  - Stale responses are now ignored automatically (monotonic request-id guard), even if the signal isn't wired up, fixing a race where a slow earlier response could overwrite a faster later one
+  - Stale responses are now ignored automatically, even if the signal isn't wired up, fixing a race where a slow earlier response could overwrite a faster later one
   - New `serverSearchMinLength` option (default `1`) to skip calling `onServerSearch` for very short queries
   - New `mergeServerResults` option: customize how server results combine with local `items` (default unchanged: append results not already present by `id`)
   - New `isServerSearching` return value: loading state for the server round-trip only, independent of the local (synchronous) `search.isSearching`
-  - The implementation moved out of `useSearchableList` into its own hook, `useServerSearch`, so the debounce/abort/merge machinery is tree-shakeable for consumers who never pass `onServerSearch`
+  - The headless controller handles debouncing and cancellation. The React hook exposes its state to the UI.
 
 ### Fixed
 

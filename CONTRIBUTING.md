@@ -6,7 +6,7 @@ Specyfikacja ogólna projektu. Czytaj ten plik zanim zaczniesz edytować kod.
 
 ## Czym jest ten projekt
 
-`@virtual-search/core` to biblioteka React łącząca trzy rzeczy, których nikt nie poskładał razem:
+Rdzeń wyszukiwarki działa bez frameworka. Adapter React łączy trzy funkcje.
 
 1. **Wirtualizację listy**: renderuje tylko widoczne elementy, obsługuje 100k+ wierszy
 2. **Full-text search po WSZYSTKICH danych**: nie tylko tych w DOM (natywne Ctrl+F nie znajdzie tekstu, którego nie ma w DOM)
@@ -14,7 +14,7 @@ Specyfikacja ogólna projektu. Czytaj ten plik zanim zaczniesz edytować kod.
 
 Plus hybrydowa estymacja wysokości elementów (żeby scrollbar nie skakał przy zmiennych wysokościach) i opcjonalny Ctrl+F toggle.
 
-**Ten projekt NIE MA części backendowej.** Wcześniejsza wersja miała moduł `infinite/` z BFF Web Workerem do paginacji serwerowej: został usunięty. Jest lekki, opcjonalny `onServerSearch` w core API (zwykły async callback merdżujący wyniki), ale żadnego workera, paginacji ani infinite scroll.
+Rdzeń importuj z `@virtual-search/core/headless`. Nie dodawaj do niego zależności od Reacta ani od DOM podczas importu. Opcjonalny BFF z `@virtual-search/core/bff` obsługuje JSON i NDJSON. Aplikacja odpowiada za uprawnienia i wybór pól zwracanych klientowi. Przykład serwera znajduje się w `demo/bff.mjs`.
 
 ---
 
@@ -55,12 +55,18 @@ Po wyrenderowaniu TanStack mierzy element NAPRAWDĘ i ten pomiar jest autorytaty
 ```
 src/
   hooks/
-    useSearchableList.ts    # główny hook: cała logika (HeightStore, searchReducer eksportowane do testów)
+    useSearchableList.ts    # integracja silnika z Reactem i wirtualizacją
     useSearchToggle.ts      # Ctrl+F / Cmd+F toggle searcha
   components/
     SearchBar.tsx           # input + nawigacja matchy + licznik (przyjmuje inputRef, onEscape)
     HighlightedText.tsx     # renderuje tekst z podświetlonymi zakresami znaków
+  headless.ts               # publiczne API bez Reacta
+  api.ts                    # klient HTTP, streaming i wcześniejsze pobieranie
+  bff.ts                    # obsługa żądań Fetch
   search/
+    facade.ts               # strategie wyszukiwania
+    server.ts               # opóźnianie, anulowanie i stan zapytań
+    state.ts                # reduktor i scalanie wyników
     miniSearchAdapter.ts    # wrapper MiniSearch + resolveRanges (zakresy znaków z dopasowanych termów)
   storage/
     heightCache.ts          # IndexedDB przez idb: bulkGet, set, evictStale
@@ -75,7 +81,7 @@ src/
 demo/
   App.tsx                   # demo: 5000 emaili, Ctrl+F toggle
   main.tsx, demo.css
-src/__tests__/              # 213 testów (vitest + @testing-library)
+src/__tests__/              # testy Vitest i Testing Library
 ```
 
 ---
@@ -106,7 +112,7 @@ interface UseSearchableListOptions<T extends VirtualItem> {
   items: T[]                                    // wymagane
   containerHeight?: number                      // opcjonalne
   searchFields?: Array<keyof T & string>        // domyślnie ['text']
-  onServerSearch?: (q: string, signal: AbortSignal) => Promise<T[]>
+  onServerSearch?: (q: string, signal: AbortSignal) => Promise<T[]> | AsyncIterable<readonly T[]>
   serverSearchDebounce?: number                 // domyślnie 250
   serverSearchMinLength?: number                // domyślnie 1
   mergeServerResults?: (base: T[], server: T[]) => T[]
@@ -178,7 +184,7 @@ interface VirtualItem {
 - `idb`: wrapper IndexedDB
 - `@chenglou/pretext`: dokładny pomiar tekstu off-thread (line-breaking świadomy realnych metryk fontu). Worker `await import()`-uje go normalnie (bundlowany przez Vite); jeśli załadowanie kiedykolwiek się nie powiedzie w danym środowisku, worker spada do heurystyki char-count (~80% trafności).
 
-**Peer:** `react`, `react-dom` (18 lub 19)
+**Opcjonalne dla adaptera React** — `react`, `react-dom` (18 lub 19) i `@tanstack/react-virtual` (3.x).
 
 ---
 
@@ -191,6 +197,10 @@ npm test                 # pełny zestaw testów Vitest
 npm run lint              # eslint (flat config w eslint.config.js)
 npm run typecheck        # tsc --noEmit
 npm run build:lib        # build biblioteki do dist/
+npm run test:headless    # instalacja paczki bez Reacta po build:lib
+npm run test:http        # test HTTP po build:lib, Node 24.2+
+npm run build:demo       # build demonstracyjny
+npm run dev:bff          # lokalny serwer demonstracyjny
 ```
 
 ---

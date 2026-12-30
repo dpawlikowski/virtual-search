@@ -1,63 +1,9 @@
+import type { ServerSearchOptions, ServerSearchState } from '../search/server'
 import type { Virtualizer } from '@tanstack/react-virtual'
 
-export type ViewportBucket = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
-
-export interface HeightHint {
-  p50: number
-  n: number
-}
-
-export interface ServerHeightHints {
-  xs?: HeightHint
-  sm?: HeightHint
-  md?: HeightHint
-  lg?: HeightHint
-  xl?: HeightHint
-}
-
-export interface VirtualItem {
-  id: string
-  text: string
-  type?: string
-  _hints?: ServerHeightHints
-}
-
-export interface SearchMatch {
-  itemId: string
-  index: number
-  score: number
-  /** matched terms per field — resolve to character ranges via resolveRanges */
-  terms: Map<string, string[]>
-}
-
-export interface MatchRange {
-  start: number
-  end: number
-}
-
-export interface SearchOptions {
-  /** Treat the query as a regular expression instead of fuzzy/prefix tokens. */
-  regex?: boolean
-  /** Require an exact (literal substring) match instead of fuzzy/prefix tokens. Ignored if `regex` is set. */
-  exactMatch?: boolean
-  /** Case-sensitive matching. Only applies to `regex`/`exactMatch` modes — fuzzy search is always case-insensitive. */
-  caseSensitive?: boolean
-  /**
-   * Match whole words only. In default mode this requires identical full
-   * tokens by disabling fuzzy and prefix matching. In `exactMatch` mode it
-   * applies Unicode-aware letter/number boundaries around the literal match.
-   * Ignored if `regex` is set; define boundaries in the pattern instead.
-   */
-  wholeWord?: boolean
-}
-
-export interface SearchState {
-  query: string
-  matches: SearchMatch[]
-  activeMatchIndex: number
-  isSearching: boolean
-  options: SearchOptions
-}
+import type { SearchStrategy } from '../search/facade'
+import type { VirtualItem, SearchOptions, SearchState, MatchRange, ViewportBucket } from '../search/types'
+export * from '../search/types'
 
 export type HeightSource = 'server' | 'indexeddb' | 'pretext' | 'ema' | 'default'
 
@@ -71,6 +17,8 @@ export interface UseSearchableListOptions<T extends VirtualItem> {
   items: T[]
   /** Height of the scroll container in px. Applied to the container element's `style.height` — set it here instead of duplicating it in your own CSS/style. */
   containerHeight?: number
+  /** Keep the strategy factory stable across renders. Changing it rebuilds the engine. */
+  searchStrategy?: SearchStrategy<T>
   searchFields?: Array<keyof T & string>
   /**
    * Transport-agnostic server search hook. Receives the query and an
@@ -78,7 +26,7 @@ export interface UseSearchableListOptions<T extends VirtualItem> {
    * request from a stale keystroke can be cancelled. Out-of-order responses
    * are ignored automatically even if the signal isn't wired up.
    */
-  onServerSearch?: (query: string, signal: AbortSignal) => Promise<T[]>
+  onServerSearch?: ServerSearchOptions<T>['onServerSearch']
   serverSearchDebounce?: number
   /** Queries shorter than this never reach `onServerSearch`. Default: 1. */
   serverSearchMinLength?: number
@@ -128,4 +76,5 @@ export interface UseSearchableListReturn<T extends VirtualItem> {
   getHeightSource: (itemIndex: number) => HeightSource
   /** True while an `onServerSearch` request is in flight. Independent of `search.isSearching` (local index search). */
   isServerSearching: boolean
+  serverState: ServerSearchState
 }

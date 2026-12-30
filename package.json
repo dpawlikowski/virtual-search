@@ -9,10 +9,18 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
-    "./styles.css": "./dist/styles.css"
+    "./bff": {
+      "types": "./dist/bff.d.ts",
+      "import": "./dist/bff.js"
+    },
+    "./styles.css": "./dist/styles.css",
+    "./headless": {
+      "types": "./dist/headless.d.ts",
+      "import": "./dist/headless.js"
+    }
   },
   "sideEffects": [
     "*.css"
@@ -23,22 +31,25 @@
   ],
   "scripts": {
     "dev": "vite",
-    "build:lib": "cross-env BUILD_MODE=lib vite build && node -e \"require('fs').copyFileSync('src/styles.css','dist/styles.css')\"",
+    "dev:bff": "node demo/bff.mjs",
+    "build:lib": "cross-env BUILD_MODE=lib vite build && tsc -p tsconfig.build.json && node -e \"require('fs').copyFileSync('src/styles.css','dist/styles.css')\"",
     "build:demo": "vite build",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts,.tsx",
     "lint:fix": "eslint src --ext .ts,.tsx --fix",
-    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build:lib"
+    "prepublishOnly": "npm run lint && npm run typecheck && npm test && npm run build:lib",
+    "test:headless": "node scripts/check-headless.mjs",
+    "test:http": "node scripts/check-http.mjs"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",
-    "react-dom": "^18.0.0 || ^19.0.0"
+    "react-dom": "^18.0.0 || ^19.0.0",
+    "@tanstack/react-virtual": "^3.10.0"
   },
   "dependencies": {
     "@chenglou/pretext": "^0.0.8",
-    "@tanstack/react-virtual": "^3.10.0",
     "idb": "^8.0.0",
     "minisearch": "^7.1.0"
   },
@@ -59,7 +70,8 @@
     "typescript": "^5.5.0",
     "typescript-eslint": "^8.62.1",
     "vite": "^5.4.0",
-    "vitest": "^2.1.9"
+    "vitest": "^2.1.9",
+    "@tanstack/react-virtual": "^3.10.0"
   },
   "repository": {
     "type": "git",
@@ -83,5 +95,16 @@
     "regex-search",
     "minimap"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "@tanstack/react-virtual": {
+      "optional": true
+    }
+  }
 }

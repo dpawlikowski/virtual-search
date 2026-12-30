@@ -57,10 +57,19 @@ export function MatchMinimap({
   // the marker painted later sits on top).
   const markerStridePx = markerHeightPx + 2
 
+  const tooltipId = React.useId()
   const trackRef = useRef<HTMLDivElement>(null)
   const buttonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   const [trackHeight, setTrackHeight] = useState(DEFAULT_TRACK_HEIGHT)
   const [hoveredKey, setHoveredKey] = useState<number | null>(null)
+  useEffect(() => {
+    if (hoveredKey === null) return
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHoveredKey(null)
+    }
+    document.addEventListener('keydown', dismiss)
+    return () => document.removeEventListener('keydown', dismiss)
+  }, [hoveredKey])
   const [focusedKey, setFocusedKey] = useState<number | null>(null)
 
   useEffect(() => {
@@ -131,7 +140,7 @@ export function MatchMinimap({
   // Roving tabindex: only one marker is a Tab stop at a time, defaulting to
   // the one containing the current active match (falls back to the first).
   const activeBucketKey = buckets.find(b => b.matchIndices.includes(activeMatchIndex))?.key
-  const tabbableKey = focusedKey ?? activeBucketKey ?? buckets[0]?.key
+  const tabbableKey = buckets.find(bucket => bucket.key === focusedKey)?.key ?? activeBucketKey ?? buckets[0]?.key
 
   return (
     <div
@@ -164,6 +173,8 @@ export function MatchMinimap({
             type="button"
             className={`vs-minimap-marker ${isActive ? 'vs-minimap-marker--active' : ''}`}
             style={{ top: `${top}%`, height: `${height}px` }}
+            aria-current={isActive ? 'true' : undefined}
+            aria-describedby={hoveredKey === key && hoveredSnippet ? tooltipId : undefined}
             tabIndex={key === tabbableKey ? 0 : -1}
             onClick={(e) => { e.stopPropagation(); onJump(matchIndices[0]) }}
             onKeyDown={(e) => handleMarkerKeyDown(e, key)}
@@ -178,7 +189,7 @@ export function MatchMinimap({
             }
           >
             {hoveredKey === key && hoveredSnippet && (
-              <span className="vs-minimap-tooltip" role="tooltip">
+              <span className="vs-minimap-tooltip" id={tooltipId} role="tooltip">
                 {matchIndices.length > 1 && (
                   <span className="vs-minimap-tooltip__count">~{matchIndices.length} matches in this area — </span>
                 )}

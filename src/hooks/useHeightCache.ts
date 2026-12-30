@@ -141,7 +141,7 @@ export function useHeightCache<T extends VirtualItem>(
         'Add data-vs-item-id={item.id} to the item element.'
       )
     }
-  }, [persistHeight])
+  }, [containerRef, persistHeight])
 
   // ── Font resolution ───────────────────────────────────────────────────────
   useEffect(() => {

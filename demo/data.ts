@@ -14,6 +14,12 @@ export interface NewsItem extends VirtualItem {
   headline: string; source: string; category: string; body: string; date: string
 }
 
+// Keep the index aligned with what each row actually renders. Defining these
+// beside the row models also gives the demo tests one authoritative config to
+// exercise, instead of duplicating field lists in App.tsx and the test suite.
+export const EMAIL_SEARCH_FIELDS = ['from', 'subject', 'preview', 'date'] satisfies Array<keyof EmailItem & string>
+export const NEWS_SEARCH_FIELDS = ['source', 'category', 'headline', 'body', 'date'] satisfies Array<keyof NewsItem & string>
+
 // ─── Sizing / counts (single source of truth for data *and* badges) ─────────
 
 export const EMAIL_COUNT = 5000

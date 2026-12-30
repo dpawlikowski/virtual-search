@@ -11,14 +11,15 @@ export default defineConfig({
   root: '.',
   server: {
     open: true,
+    proxy: { '/api/v1/search': 'http://127.0.0.1:8787' },
   },
   ...(isLibBuild
     ? {
         build: {
           lib: {
-            entry: 'src/index.ts',
+            entry: { headless: 'src/headless.ts', index: 'src/index.ts', bff: 'src/bff.ts' },
             formats: ['es'] as const,
-            fileName: 'index',
+            fileName: (_format, name) => name + '.js',
           },
           rollupOptions: {
             external: ['react', 'react-dom', '@tanstack/react-virtual', 'minisearch', 'idb'],

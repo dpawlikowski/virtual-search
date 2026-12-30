@@ -46,6 +46,15 @@ describe('useSearchableList — search lifecycle', () => {
 })
 
 describe('useSearchableList — match navigation', () => {
+  it('scrolls to the first match when a new query is entered', () => {
+    const { result } = renderHook(() => useSearchableList({ items }))
+    const scrollSpy = vi.spyOn(result.current.virtualizer, 'scrollToIndex')
+
+    act(() => result.current.setQuery('cat'))
+
+    expect(scrollSpy).toHaveBeenCalledWith(4, { align: 'center', behavior: 'auto' })
+  })
+
   it('nextMatch wraps around to the first match', async () => {
     const { result } = renderHook(() => useSearchableList({ items }))
     act(() => result.current.setQuery('lazy'))
@@ -145,6 +154,45 @@ describe('useSearchableList — search options', () => {
     act(() => result.current.setQuery('^The'))
     await waitFor(() => expect(result.current.search.matches.length).toBeGreaterThan(0))
     expect(result.current.search.matches.map(m => m.itemId).sort()).toEqual(['1', '5'])
+  })
+
+  it('exact mode accepts balanced outer quotes and highlights only their contents', async () => {
+    const { result } = renderHook(() => useSearchableList({ items }))
+    act(() => result.current.setSearchOptions({ exactMatch: true }))
+    act(() => result.current.setQuery('"lazy"'))
+    await waitFor(() => expect(result.current.search.matches).toHaveLength(2))
+    const ranges = result.current.getHighlights(0)?.get('text') ?? []
+    expect(ranges.map(range => items[0].text.slice(range.start, range.end))).toEqual(['lazy'])
+  })
+
+  it('case-sensitive exact mode updates results immediately when toggled', async () => {
+    const { result } = renderHook(() => useSearchableList({ items }))
+    act(() => result.current.setSearchOptions({ exactMatch: true, caseSensitive: true }))
+    act(() => result.current.setQuery('react'))
+    expect(result.current.search.matches).toHaveLength(0)
+
+    act(() => result.current.setSearchOptions({ caseSensitive: false }))
+    await waitFor(() => expect(result.current.search.matches.map(match => match.itemId)).toEqual(['2']))
+  })
+
+  it('whole-word exact mode excludes substrings inside a larger token', () => {
+    const { result } = renderHook(() => useSearchableList({ items }))
+    act(() => result.current.setSearchOptions({ exactMatch: true }))
+    act(() => result.current.setQuery('Type'))
+    expect(result.current.search.matches.map(match => match.itemId)).toEqual(['3'])
+
+    act(() => result.current.setSearchOptions({ wholeWord: true }))
+    expect(result.current.search.matches).toHaveLength(0)
+  })
+
+  it('invalid regex is a recoverable no-result state', () => {
+    const { result } = renderHook(() => useSearchableList({ items }))
+    act(() => result.current.setSearchOptions({ regex: true }))
+    expect(() => act(() => result.current.setQuery('(unclosed'))).not.toThrow()
+    expect(result.current.search.matches).toEqual([])
+
+    act(() => result.current.setQuery('lazy|React'))
+    expect(result.current.search.matches.map(match => match.itemId).sort()).toEqual(['1', '2', '5'])
   })
 })
 
@@ -307,6 +355,18 @@ describe('useSearchableList — getHighlights / getIsActiveMatch', () => {
     expect(ranges.map(range => substringItems[0].text.slice(range.start, range.end))).toEqual(['ra'])
   })
 
+  it('paints the typed fuzzy fragment instead of a whole expanded token', async () => {
+    const bleedItems: VirtualItem[] = [
+      { id: 'a', text: 'before believe been' },
+    ]
+    const { result } = renderHook(() => useSearchableList({ items: bleedItems }))
+    act(() => result.current.setQuery('b'))
+    await waitFor(() => expect(result.current.search.matches.length).toBeGreaterThan(0))
+    const ranges = result.current.getHighlights(0)?.get('text') ?? []
+    const matched = ranges.map(r => bleedItems[0].text.slice(r.start, r.end))
+    expect(matched).toEqual(['b', 'b', 'b'])
+  })
+
   it('returns undefined for an item with no match', async () => {
     const { result } = renderHook(() => useSearchableList({ items }))
     act(() => result.current.setQuery('lazy'))
@@ -324,4 +384,68 @@ describe('useSearchableList — getHighlights / getIsActiveMatch', () => {
     expect(result.current.getIsActiveMatch(activeId)).toBe(true)
     expect(result.current.getIsActiveMatch(otherId)).toBe(false)
   })
+})
+
+it('refreshes an active search after replacing a document with the same id', () => {
+  const { result, rerender } = renderHook((rows: VirtualItem[]) =>
+    useSearchableList({ items: rows }), { initialProps: items })
+  act(() => result.current.setQuery('quasar'))
+  rerender([{ id: '1', text: 'quasar' }])
+  expect(result.current.search.matches.map(m => m.itemId)).toEqual(['1'])
+})
+
+it('uses the injected strategy and refreshes the active query when it changes', () => {
+  const strategy = () => ({ setItems: vi.fn(), search: vi.fn(() => []) })
+  const { result, rerender } = renderHook((custom: boolean) =>
+    useSearchableList({ items, searchStrategy: custom ? strategy : undefined }),
+    { initialProps: true })
+  act(() => result.current.setQuery('lazy'))
+  expect(result.current.search.matches).toEqual([])
+  rerender(false)
+  expect(result.current.search.matches).toHaveLength(2)
+})
+
+it('merges streamed rows progressively, ignores duplicate IDs and clears the loading state', async () => {
+  let resume!: () => void
+  const pause = new Promise<void>(resolve => { resume = resolve })
+  async function* onServerSearch() {
+    yield [{id:'a', text:'lazy alpha'}]
+    await pause
+    yield [{id:'a', text:'lazy duplicate'}, {id:'b', text:'lazy beta'}]
+  }
+  const { result } = renderHook(() => useSearchableList({items, onServerSearch, serverSearchDebounce: 0}))
+  act(() => result.current.setQuery('lazy'))
+  await waitFor(() => expect(result.current.serverState.status).toBe('streaming'))
+  expect(result.current.isServerSearching).toBe(true)
+  expect(result.current.items[result.current.items.length - 1]?.id).toBe('a')
+  const active = '5'
+  const selected = result.current.search.matches.findIndex(match => match.itemId === active)
+  expect(selected).toBeGreaterThanOrEqual(0)
+  act(() => result.current.goToMatch(selected))
+  expect(result.current.search.activeMatchIndex).toBe(selected)
+  await act(async () => resume())
+  await waitFor(() => expect(result.current.serverState.status).toBe('success'))
+  expect(result.current.items.slice(items.length).map(row => row.id)).toEqual(['a', 'b'])
+  expect(result.current.search.matches).toHaveLength(4)
+  expect(result.current.search.matches[result.current.search.activeMatchIndex].itemId).toBe(active)
+  expect(result.current.isServerSearching).toBe(false)
+})
+
+it('does not publish a late batch after the query changes', async () => {
+  let resume!: () => void
+  const pause = new Promise<void>(resolve => { resume = resolve })
+  async function* onServerSearch(q: string) {
+    if (q !== 'old') return
+    yield [{id:'a', text:'old'}]
+    await pause
+    yield [{id:'b', text:'old'}]
+  }
+  const { result } = renderHook(() => useSearchableList({items, onServerSearch, serverSearchDebounce: 0}))
+  act(() => result.current.setQuery('old'))
+  await waitFor(() => expect(result.current.serverState.status).toBe('streaming'))
+  act(() => result.current.setQuery('new'))
+  await waitFor(() => expect(result.current.serverState.status).toBe('empty'))
+  await act(async () => resume())
+  expect(result.current.items).toEqual(items)
+  expect(result.current.serverState.status).toBe('empty')
 })

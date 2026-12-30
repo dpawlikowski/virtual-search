@@ -26,3 +26,5 @@ jobs:
       - run: npm test
 
       - run: npm run build:lib
+
+      - run: npm run test:headless

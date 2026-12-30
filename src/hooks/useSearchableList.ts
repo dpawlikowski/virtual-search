@@ -16,12 +16,14 @@ import type {
   MatchRange,
 } from '../types'
 import { EMA_DEFAULT_FALLBACK } from '../utils'
-import { createSearchIndex, searchItems, resolveRanges, isHighlightCaseSensitive, isHighlightWholeWord, mergeSearchOptions } from '../search/miniSearchAdapter'
+import { createSearchFacade } from '../search/facade'
+import { searchReducer, defaultMergeServerResults } from '../search/state'
+import { mergeSearchOptions, resolveRanges, isHighlightCaseSensitive, isHighlightWholeWord } from '../search/miniSearchAdapter'
 import { useServerSearch } from './useServerSearch'
 import { useHeightCache, HeightStore } from './useHeightCache'
 
 // Re-exported for consumers that construct their own estimate store.
-export { HeightStore }
+export { HeightStore, searchReducer }
 
 // ─── Option defaults ────────────────────────────────────────────────────────
 const DEFAULT_SERVER_SEARCH_DEBOUNCE_MS = 250
@@ -39,36 +41,6 @@ interface Remeasurable {
   measure: () => void
 }
 
-// ─── Search reducer ───────────────────────────────────────────────────────────
-
-type SearchAction =
-  | { type: 'SET_QUERY'; query: string }
-  | { type: 'SET_MATCHES'; matches: SearchState['matches'] }
-  | { type: 'NEXT_MATCH' }
-  | { type: 'PREV_MATCH' }
-  | { type: 'SET_SEARCHING'; value: boolean }
-  | { type: 'SET_OPTIONS'; options: Partial<SearchOptions> }
-  | { type: 'SET_ACTIVE'; index: number }
-
-export function searchReducer(s: SearchState, a: SearchAction): SearchState {
-  switch (a.type) {
-    case 'SET_QUERY':     return { ...s, query: a.query, activeMatchIndex: 0 }
-    case 'SET_MATCHES':   return { ...s, matches: a.matches, activeMatchIndex: 0, isSearching: false }
-    case 'NEXT_MATCH': { const n = s.matches.length; return { ...s, activeMatchIndex: n === 0 ? 0 : (s.activeMatchIndex + 1) % n } }
-    case 'PREV_MATCH': { const n = s.matches.length; return { ...s, activeMatchIndex: n === 0 ? 0 : (s.activeMatchIndex - 1 + n) % n } }
-    case 'SET_SEARCHING': return { ...s, isSearching: a.value }
-    case 'SET_OPTIONS':   return { ...s, options: mergeSearchOptions(s.options, a.options) }
-    case 'SET_ACTIVE':    return { ...s, activeMatchIndex: a.index }
-    default: return s
-  }
-}
-
-function defaultMergeServerResults<T extends VirtualItem>(base: T[], server: T[]): T[] {
-  if (server.length === 0) return base
-  const baseIds = new Set(base.map(i => i.id))
-  return [...base, ...server.filter(i => !baseIds.has(i.id))]
-}
-
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
 export function useSearchableList<T extends VirtualItem>(
@@ -77,6 +49,7 @@ export function useSearchableList<T extends VirtualItem>(
   const {
     items: baseItems,
     containerHeight,
+    searchStrategy,
     searchFields = DEFAULT_SEARCH_FIELDS,
     onServerSearch,
     serverSearchDebounce = DEFAULT_SERVER_SEARCH_DEBOUNCE_MS,
@@ -96,7 +69,7 @@ export function useSearchableList<T extends VirtualItem>(
 
   const containerRef = useRef<HTMLDivElement>(null)
 
-  const { serverItems, isServerSearching, search: runServerSearch, clear: clearServerSearch } =
+  const { serverState, serverItems, isServerSearching, search: runServerSearch, clear: clearServerSearch } =
     useServerSearch<T>({
       onServerSearch,
       debounceMs: serverSearchDebounce,
@@ -107,6 +80,7 @@ export function useSearchableList<T extends VirtualItem>(
   const [searchState, searchDispatch] = useReducer(searchReducer, {
     query: '', matches: [], activeMatchIndex: 0, isSearching: false, options: {},
   })
+
   const searchOptionsRef = useRef<SearchOptions>({})
   searchOptionsRef.current = searchState.options
 
@@ -119,11 +93,6 @@ export function useSearchableList<T extends VirtualItem>(
   const itemsRef = useRef(items)
   itemsRef.current = items
 
-  const itemIndexMap = useMemo(() => {
-    const m = new Map<string, number>()
-    items.forEach((it, i) => m.set(it.id, i))
-    return m
-  }, [items])
 
   // ── Match lookup (O(1)) ────────────────────────────────────────────────────
   const matchByItemId = useMemo(() => {
@@ -187,58 +156,61 @@ export function useSearchableList<T extends VirtualItem>(
     el.style.height = `${containerHeight}px`
   }, [containerHeight])
 
-  // ── Search index — incremental, never full rebuild ────────────────────────
-  const searchIndexRef = useRef<ReturnType<typeof createSearchIndex> | null>(null)
-  const indexedIdsRef = useRef(new Set<string>())
+  const schema = JSON.stringify(searchFields)
+  const engine = useRef<{
+    facade: ReturnType<typeof createSearchFacade<T>>
+    strategy: typeof searchStrategy
+    schema: string
+    items: T[]
+  } | null>(null)
   useEffect(() => {
-    if (searchIndexRef.current === null) {
-      searchIndexRef.current = createSearchIndex(items as VirtualItem[], searchFields as string[])
-      indexedIdsRef.current = new Set(items.map(i => i.id))
-      return
+    const current = engine.current
+    if (!current || current.schema !== schema || current.strategy !== searchStrategy) {
+      engine.current = {
+        facade: createSearchFacade({ items, fields: searchFields, strategy: searchStrategy }),
+        strategy: searchStrategy, schema, items,
+      }
+    } else if (current.items !== items) {
+      current.facade.setItems(items)
+      current.items = items
     }
-    // Evict ids that are no longer present (e.g. a wholesale page swap, not an
-    // append). Without this the MiniSearch index grows unbounded over a session
-    // and its fuzzy/IDF scoring is skewed by long-gone documents. `discardAll`
-    // removes by id lazily (auto-vacuumed) and allows the id to be re-added later.
-    const currentIds = new Set(items.map(i => i.id))
-    const removed: string[] = []
-    indexedIdsRef.current.forEach(id => {
-      if (!currentIds.has(id)) removed.push(id)
-    })
-    if (removed.length > 0) {
-      searchIndexRef.current.discardAll(removed)
-      removed.forEach(id => indexedIdsRef.current.delete(id))
-    }
+  }, [items, schema, searchFields, searchStrategy])
 
-    const fresh = items.filter(i => !indexedIdsRef.current.has(i.id)) as VirtualItem[]
-    if (fresh.length > 0) {
-      searchIndexRef.current.addAll(fresh)
-      fresh.forEach(i => indexedIdsRef.current.add(i.id))
+  // ── Scroll correction ────────────────────────────────────────────────────
+  const correctionRafRef = useRef<number | null>(null)
+  const scrollToItemIndex = useCallback((itemIndex: number) => {
+    if (correctionRafRef.current !== null) {
+      cancelAnimationFrame(correctionRafRef.current)
+      correctionRafRef.current = null
     }
-  }, [items, searchFields])
+    virtualizer.scrollToIndex(itemIndex, { align: scrollAlign, behavior: 'auto' })
+    // Estimated (unmeasured) item heights can shift the layout once real
+    // measurements land. Correct once more after that reflow settles.
+    correctionRafRef.current = requestAnimationFrame(() => {
+      correctionRafRef.current = null
+      virtualizer.scrollToIndex(itemIndex, { align: scrollAlign, behavior: 'auto' })
+    })
+  }, [virtualizer, scrollAlign])
 
   // ── setQuery ──────────────────────────────────────────────────────────────
-  const runSearch = useCallback((query: string, options: SearchOptions) => {
+  const runSearch = useCallback((query: string, options: SearchOptions, preserveActive = false): SearchState['matches'] => {
     if (!query.trim()) {
       searchDispatch({ type: 'SET_MATCHES', matches: [] })
-      return
+      return []
     }
     searchDispatch({ type: 'SET_SEARCHING', value: true })
-    if (searchIndexRef.current) {
-      const matches = searchItems(
-        searchIndexRef.current, query, itemIndexMap,
-        itemsRef.current as VirtualItem[], searchFields as string[], options
-      )
-      searchDispatch({ type: 'SET_MATCHES', matches })
-    }
-  }, [itemIndexMap, searchFields])
+    const matches = engine.current?.facade.search(query, options) ?? []
+    searchDispatch({ type: 'SET_MATCHES', matches, preserveActive })
+    return matches
+  }, [])
 
   const setQuery = useCallback((query: string) => {
     searchDispatch({ type: 'SET_QUERY', query })
-    runSearch(query, searchOptionsRef.current)
+    const matches = runSearch(query, searchOptionsRef.current)
+    if (matches[0]) scrollToItemIndex(matches[0].index)
     if (!query.trim()) clearServerSearch()
     else runServerSearch(query)
-  }, [runSearch, runServerSearch, clearServerSearch])
+  }, [runSearch, scrollToItemIndex, runServerSearch, clearServerSearch])
 
   const setSearchOptions = useCallback((options: Partial<SearchOptions>) => {
     const next = mergeSearchOptions(searchOptionsRef.current, options)
@@ -253,29 +225,16 @@ export function useSearchableList<T extends VirtualItem>(
   // without this, matches/highlights for those entries wouldn't appear
   // until the next keystroke.
   useEffect(() => {
-    if (searchState.query.trim()) runSearch(searchState.query, searchState.options)
+    if (searchState.query.trim()) runSearch(searchState.query, searchState.options, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items])
+  }, [items, schema, searchStrategy])
 
   // ── Navigate matches ──────────────────────────────────────────────────────
-  const correctionRafRef = useRef<number | null>(null)
   const scrollToMatch = useCallback((idx: number) => {
     const match = searchState.matches[idx]
     if (!match) return
-    if (correctionRafRef.current !== null) {
-      cancelAnimationFrame(correctionRafRef.current)
-      correctionRafRef.current = null
-    }
-    virtualizer.scrollToIndex(match.index, { align: scrollAlign, behavior: 'auto' })
-    // Estimated (unmeasured) item heights can shift the layout once real
-    // measurements land, throwing off the first scroll. Re-correct on the
-    // next frame after that reflow has settled. Cancelled above if another
-    // scrollToMatch fires before this frame runs (e.g. holding Enter).
-    correctionRafRef.current = requestAnimationFrame(() => {
-      correctionRafRef.current = null
-      virtualizer.scrollToIndex(match.index, { align: scrollAlign, behavior: 'auto' })
-    })
-  }, [searchState.matches, virtualizer, scrollAlign])
+    scrollToItemIndex(match.index)
+  }, [searchState.matches, scrollToItemIndex])
 
   const nextMatch = useCallback(() => {
     const n = searchState.matches.length
@@ -301,10 +260,9 @@ export function useSearchableList<T extends VirtualItem>(
 
   // ── Highlights — lazy, per visible item ───────────────────────────────────
   const highlightsCaseSensitive = isHighlightCaseSensitive(searchState.options)
-  // Fuzzy/prefix highlights are ALWAYS word-bounded — its matched terms are
-  // whole-word tokens, so an unbounded (substring) highlight would smear a
-  // token like "on" across "onboarding"/"conversation". Exact match honors the
-  // wholeWord toggle; regex bounds via the pattern itself. See isHighlightWholeWord.
+  // Default fuzzy/prefix highlighting paints the literal fragment the user
+  // typed; the wholeWord toggle opts into bounded highlights. Regex owns its
+  // own boundaries. See isHighlightWholeWord.
   const highlightsWholeWord = isHighlightWholeWord(searchState.options)
 
   const getHighlights = useCallback(
@@ -344,6 +302,7 @@ export function useSearchableList<T extends VirtualItem>(
     observeItem,
     containerRef: containerRef as RefObject<HTMLDivElement>,
     getHeightSource,
+    serverState,
     isServerSearching,
   }
 }

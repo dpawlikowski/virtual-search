@@ -63,6 +63,21 @@ describe('searchItems — regex mode', () => {
 })
 
 describe('searchItems — exact match mode', () => {
+  it.each([
+    ['"fox"', ['1', '2']],
+    ["'fox'", ['1', '2']],
+  ])('treats balanced outer quotes in %s as optional phrase delimiters', (query, expectedIds) => {
+    const idx = createSearchIndex(items, ['text'])
+    const results = searchItems(idx, query, buildMap(items), items, ['text'], { exactMatch: true })
+    expect(results.map(r => r.itemId).sort()).toEqual(expectedIds)
+  })
+
+  it('keeps an unmatched quote literal instead of silently rewriting the query', () => {
+    const idx = createSearchIndex(items, ['text'])
+    const results = searchItems(idx, '"fox', buildMap(items), items, ['text'], { exactMatch: true })
+    expect(results).toEqual([])
+  })
+
   it('matches a literal substring case-insensitively by default', () => {
     const idx = createSearchIndex(items, ['text'])
     const map = buildMap(items)
@@ -92,6 +107,12 @@ describe('searchItems — exact match mode', () => {
     const match = results.find(r => r.itemId === '1')!
     const ranges = resolveRanges(items[0].text, match.terms.get('text')!, false)
     expect(ranges.length).toBeGreaterThan(0)
+  })
+
+  it('highlights only the text inside optional outer quotes', () => {
+    const idx = createSearchIndex(items, ['text'])
+    const results = searchItems(idx, '"fox"', buildMap(items), items, ['text'], { exactMatch: true })
+    expect(results[0].terms.get('text')).toEqual(['fox'])
   })
 })
 

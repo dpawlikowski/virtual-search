@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   buildEmailItems, buildNewsItems, formatCount,
-  EMAIL_COUNT, NEWS_COUNT,
+  EMAIL_COUNT, NEWS_COUNT, EMAIL_SEARCH_FIELDS, NEWS_SEARCH_FIELDS,
 } from './data'
 import {
   createSearchIndex, searchItems, resolveRanges, isHighlightWholeWord,
@@ -98,8 +98,36 @@ describe('demo search highlighting (as the demo wires it)', () => {
   // identical to the full 5000/3000 rows, just faster.
   const emails = buildEmailItems(0).slice(0, 40)
   const news = buildNewsItems(0).slice(0, 50)
-  const EMAIL_FIELDS = ['from', 'subject', 'preview']
-  const NEWS_FIELDS = ['source', 'category', 'headline', 'body']
+  const EMAIL_FIELDS = EMAIL_SEARCH_FIELDS
+  const NEWS_FIELDS = NEWS_SEARCH_FIELDS
+
+  it('finds and highlights sender names rendered by email rows', () => {
+    const { painted } = demoHighlights(emails, EMAIL_FIELDS, 'Alice')
+    expect(painted).toContain('Alice')
+  })
+
+  it('finds and highlights source names rendered by news rows', () => {
+    const { painted } = demoHighlights(news, NEWS_FIELDS, 'TechCrunch')
+    expect(painted).toContain('TechCrunch')
+  })
+
+  it('paints only the typed prefix for one-letter email queries', () => {
+    const { painted } = demoHighlights(emails, EMAIL_FIELDS, 'b')
+    expect(painted.length).toBeGreaterThan(0)
+    expect(new Set(painted.map(value => value.toLowerCase()))).toEqual(new Set(['b']))
+  })
+
+  it('paints only the typed prefix for news queries', () => {
+    const { painted } = demoHighlights(news, NEWS_FIELDS, 'sec')
+    expect(painted.length).toBeGreaterThan(0)
+    expect(new Set(painted.map(value => value.toLowerCase()))).toEqual(new Set(['sec']))
+  })
+
+  it('"on" paints the literal substring in matched fields', () => {
+    const { painted } = demoHighlights(emails, EMAIL_FIELDS, 'on')
+    expect(painted.every(value => value.toLowerCase() === 'on')).toBe(true)
+    expect(painted.map(p => p.toLowerCase())).toContain('on')
+  })
 
   it('finds and highlights an email sender by name in every core search mode', () => {
     for (const options of [{}, { exactMatch: true }, { exactMatch: true, wholeWord: true }, { regex: true }]) {

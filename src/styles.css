@@ -68,7 +68,6 @@
 .vs-search-input {
   flex: 1;
   border: none;
-  outline: none;
   background: transparent;
   font-size: 14px;
   color: inherit;
@@ -77,6 +76,15 @@
 
 .vs-search-input::-webkit-search-cancel-button {
   display: none;
+}
+
+.vs-search-input[aria-invalid='true'] {
+  color: var(--vs-search-error-color, #b91c1c);
+}
+
+.vs-search-bar:has(.vs-search-input[aria-invalid='true']) {
+  border-color: var(--vs-search-error-border, #ef4444);
+  box-shadow: 0 0 0 2px var(--vs-search-error-ring, rgba(239, 68, 68, 0.12));
 }
 
 .vs-search-count {
@@ -144,6 +152,13 @@
 
 .vs-search-opt:disabled:hover {
   background: none;
+}
+
+.vs-search-opt:focus-visible,
+.vs-search-nav:focus-visible,
+.vs-search-clear:focus-visible {
+  outline: 2px solid var(--vs-focus-ring, #6366f1);
+  outline-offset: 1px;
 }
 
 /* Match minimap — overlays the container's own scrollbar track (same width,
@@ -286,8 +301,9 @@
 }
 
 .vs-highlight--active {
+  text-decoration: underline 2px;
   background: var(--vs-highlight-active-bg, #f59e0b);
-  color: var(--vs-highlight-active-color, #fff);
+  color: var(--vs-highlight-active-color, #111827);
 }
 
 /* Dark mode */
@@ -330,8 +346,8 @@
   }
 
   .vs-highlight--active {
-    background: var(--vs-highlight-active-bg, #d97706);
-    color: var(--vs-highlight-active-color, #fff);
+    background: var(--vs-highlight-active-bg, #fbbf24);
+    color: var(--vs-highlight-active-color, #111827);
   }
 }
 
@@ -339,5 +355,58 @@
 @media (prefers-reduced-motion: reduce) {
   .vs-container {
     scroll-behavior: auto;
+  }
+}
+
+.vs-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.vs-search-bar { flex-wrap: wrap; }
+.vs-search-options { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .vs-search-options { flex-basis: 100%; }
+  .vs-search-bar [role="status"] { margin-right: auto; }
+}
+
+.vs-search-bar .vs-search-count { white-space: normal; overflow-wrap: anywhere; }
+.vs-search-bar button { min-width: 28px; min-height: 32px; }
+.vs-search-input { min-width: min(100%, 10rem); min-height: 32px; }
+.vs-search-input::placeholder { color: var(--vs-placeholder, #4b5563); opacity: 1; }
+.vs-search-opt-active { box-shadow: inset 0 -2px currentColor; }
+.vs-search-input:focus-visible,
+.vs-container:focus-visible,
+.vs-minimap-marker:focus-visible {
+  outline: 3px solid var(--vs-focus-ring, #1d4ed8);
+  outline-offset: 1px;
+}
+.vs-minimap-marker:focus-visible { z-index: 15; }
+.vs-minimap-marker:is(:focus, :hover) { z-index: 16; }
+.vs-minimap-tooltip { pointer-events: auto; overflow-wrap: anywhere; max-width: min(260px, 75vw); }
+.vs-minimap-tooltip::after {
+  content: "";
+  position: absolute;
+  inset: 0 -8px 0 auto;
+  width: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .vs-search-input::placeholder, .vs-search-count { color: var(--vs-search-count-color, #d1d5db); }
+  .vs-search-input[aria-invalid='true'] { color: var(--vs-search-error-color, #fca5a5); }
+  .vs-search-bar :focus-visible, .vs-container:focus-visible, .vs-minimap-marker:focus-visible {
+    outline-color: var(--vs-focus-ring, #93c5fd);
+  }
+}
+@media (forced-colors: active) {
+  .vs-search-opt-active, .vs-minimap-marker--active { outline: 2px solid Highlight; }
+  .vs-minimap-marker { border: 1px solid ButtonText; }
+  .vs-search-bar :focus-visible, .vs-container:focus-visible, .vs-minimap-marker:focus-visible {
+    outline: 3px solid Highlight;
   }
 }

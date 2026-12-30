@@ -1,9 +1,16 @@
-import React, { useCallback, useRef, type RefObject } from 'react'
+import React, { useCallback, useId, useRef, type RefObject } from 'react'
+import type { ServerSearchState } from '../search/server'
 import type { SearchState, SearchOptions } from '../types'
+import { isValidRegexQuery } from '../search/miniSearchAdapter'
 
 export interface SearchBarLabels {
+  searchRegion?: string
   searchInputAriaLabel?: string
+  searching?: string
+  serverError?: string
+  matchPosition?: (active: number, total: number) => string
   noResults?: string
+  invalidRegularExpression?: string
   optionsGroupAriaLabel?: string
   regex?: string
   exactMatch?: string
@@ -17,8 +24,13 @@ export interface SearchBarLabels {
 }
 
 const DEFAULT_LABELS: Required<SearchBarLabels> = {
+  searchRegion: 'Find in list',
   searchInputAriaLabel: 'Search items',
+  searching: 'Searching…',
+  serverError: 'Server search failed',
+  matchPosition: (active, total) => `Match ${active} of ${total}`,
   noResults: 'No results',
+  invalidRegularExpression: 'Invalid regex',
   optionsGroupAriaLabel: 'Search options',
   regex: 'Regex',
   exactMatch: 'Exact match',
@@ -33,6 +45,7 @@ const DEFAULT_LABELS: Required<SearchBarLabels> = {
 
 interface SearchBarProps {
   search: SearchState
+  serverState?: ServerSearchState
   onQueryChange: (q: string) => void
   onNext: () => void
   onPrev: () => void
@@ -47,7 +60,7 @@ interface SearchBarProps {
   inputRef?: RefObject<HTMLInputElement>
   /**
    * Called on Escape. If provided, Escape clears the query AND calls this
-   * (e.g. to hide the search bar). If omitted, Escape only clears + blurs.
+   * (e.g. to hide the search bar). If omitted, Escape only clears.
    */
   onEscape?: () => void
   /** Override any of the built-in English strings/aria-labels, e.g. for localization. */
@@ -56,6 +69,7 @@ interface SearchBarProps {
 
 export const SearchBar: React.FC<SearchBarProps> = ({
   search,
+  serverState,
   onQueryChange,
   onNext,
   onPrev,
@@ -66,30 +80,49 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   onEscape,
   labels: labelsOverride,
 }) => {
+  const statusId = useId()
   const internalRef = useRef<HTMLInputElement>(null)
   const inputRef = externalRef ?? internalRef
   const labels = labelsOverride ? { ...DEFAULT_LABELS, ...labelsOverride } : DEFAULT_LABELS
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.nativeEvent.isComposing) return
       if (e.key === 'Enter') {
-        if (e.shiftKey) onPrev()
-        else onNext()
+        e.preventDefault()
+        if (search.matches.length > 0) {
+          if (e.shiftKey) onPrev()
+          else onNext()
+        }
       }
       if (e.key === 'Escape') {
+        e.preventDefault()
         onQueryChange('')
-        if (onEscape) onEscape()
-        else inputRef.current?.blur()
+        onEscape?.()
       }
     },
-    [onNext, onPrev, onQueryChange, onEscape, inputRef]
+    [onNext, onPrev, onQueryChange, onEscape, search.matches.length]
   )
 
   const count = search.matches.length
   const active = count > 0 ? search.activeMatchIndex + 1 : 0
+  const invalidRegex = !!(
+    search.options.regex &&
+    search.query.trim() &&
+    !isValidRegexQuery(search.query.trim())
+  )
+
+  const pending = search.isSearching || serverState?.status === 'debouncing' ||
+    serverState?.status === 'loading' || serverState?.status === 'streaming'
+  const failed = serverState?.status === 'error'
+  const feedback = invalidRegex ? labels.invalidRegularExpression
+    : failed ? labels.serverError
+    : pending ? labels.searching
+    : count === 0 ? labels.noResults : ''
+  const position = count && !invalidRegex ? labels.matchPosition(active, count) : ''
 
   return (
-    <div className={`vs-search-bar ${className}`} role="search">
+    <div className={`vs-search-bar ${className}`} role="search" aria-label={labels.searchRegion}>
       <input
         ref={inputRef}
         className="vs-search-input"
@@ -99,6 +132,8 @@ export const SearchBar: React.FC<SearchBarProps> = ({
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
         aria-label={labels.searchInputAriaLabel}
+        aria-describedby={invalidRegex ? statusId : undefined}
+        aria-invalid={invalidRegex || undefined}
         autoComplete="off"
         spellCheck={false}
       />
@@ -108,9 +143,14 @@ export const SearchBar: React.FC<SearchBarProps> = ({
           <button
             type="button"
             className={`vs-search-opt ${search.options.regex ? 'vs-search-opt-active' : ''}`}
-            onClick={() => onOptionsChange({ regex: !search.options.regex, exactMatch: false })}
+            onClick={() => {
+              const enabled = !search.options.regex
+              onOptionsChange(enabled
+                ? { regex: true, exactMatch: false, wholeWord: false }
+                : { regex: false, exactMatch: false, caseSensitive: false })
+            }}
             aria-pressed={!!search.options.regex}
-            aria-label="Use regular expression"
+            aria-label={labelsOverride?.regex ?? 'Use regular expression'}
             title={labels.regex}
           >
             .*
@@ -118,12 +158,17 @@ export const SearchBar: React.FC<SearchBarProps> = ({
           <button
             type="button"
             className={`vs-search-opt ${search.options.exactMatch ? 'vs-search-opt-active' : ''}`}
-            onClick={() => onOptionsChange({ exactMatch: !search.options.exactMatch, regex: false })}
+            onClick={() => {
+              const enabled = !search.options.exactMatch
+              onOptionsChange(enabled
+                ? { exactMatch: true, regex: false }
+                : { exactMatch: false, regex: false, caseSensitive: false })
+            }}
             aria-pressed={!!search.options.exactMatch}
             aria-label={labels.exactMatch}
             title={labels.exactMatch}
           >
-            " "
+            =
           </button>
           <button
             type="button"
@@ -134,7 +179,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
             aria-label={labels.wholeWord}
             title={search.options.regex ? labels.wholeWordDisabledHint : labels.wholeWord}
           >
-            |ab|
+            {labels.wholeWord}
           </button>
           <button
             type="button"
@@ -149,18 +194,26 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                 : labels.caseSensitiveDisabledHint
             }
           >
-            Aa
+            {labels.caseSensitive}
           </button>
         </span>
       )}
 
-      {search.query && (
-        <span className="vs-search-count" aria-live="polite" aria-atomic>
-          {search.isSearching ? '…' : count === 0 ? labels.noResults : `${active} / ${count}`}
-        </span>
-      )}
+      <span id={statusId} role="status" aria-live="polite" aria-atomic="true">
+        {search.query.trim() && (
+          <span className="vs-search-count">
+            {search.isSearching && <span aria-hidden="true">…</span>}
+            {search.isSearching ? <span className="vs-sr-only">{feedback}</span> : feedback}
+            {position && <>
+              <span className="vs-sr-only"> {position}</span>
+              <span aria-hidden="true">{`${feedback ? ' · ' : ''}${active} / ${count}`}</span>
+            </>}
+          </span>
+        )}
+      </span>
 
       <button
+        type="button"
         className="vs-search-nav"
         onClick={onPrev}
         disabled={count === 0}
@@ -170,6 +223,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
         ↑
       </button>
       <button
+        type="button"
         className="vs-search-nav"
         onClick={onNext}
         disabled={count === 0}
@@ -181,8 +235,9 @@ export const SearchBar: React.FC<SearchBarProps> = ({
 
       {search.query && (
         <button
+          type="button"
           className="vs-search-clear"
-          onClick={() => onQueryChange('')}
+          onClick={() => { inputRef.current?.focus(); onQueryChange('') }}
           aria-label={labels.clearSearch}
         >
           ✕
